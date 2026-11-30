@@ -4,13 +4,13 @@
 
 **Accuracy and calibration of lightweight vision models across hospitals**
 
-[Dataset](#dataset) · [Worked example](#worked-example) · [Baseline](#baseline) · [Reproduction](#reproduction)
+[Dataset](#dataset) · [Validation results](#validation-results) · [Slide analysis](#slide-analysis) · [Reproduction](#reproduction)
 
 </div>
 
 ## Overview
 
-When a model encounters tissue prepared at another hospital, does its confidence still reflect how often it is right? This repository studies that question with Camelyon17-WILDS. A small worked example introduces the metrics. A frozen ResNet-18 provides the first image baseline.
+When a model encounters tissue prepared at another hospital, does its confidence still reflect how often it is right? This repository studies that question with Camelyon17-WILDS. A small worked example introduces the metrics. A frozen ResNet-18 reached **93.75% accuracy on source-hospital validation patches** and **87.64% at the held-out development hospital**. Stages 05–10 trace this drop from individual predictions to calibration bins, slide coordinates and image brightness.
 
 ## Dataset
 
@@ -40,59 +40,88 @@ Eight synthetic patches illustrate confidence under hospital shift. Each classif
 
 The first training script fits a two-class linear head on ImageNet-pretrained ResNet-18 features. Images keep their original size. The backbone weights and batch normalization statistics remain fixed. The head trains for one pass over the official training split with Adam, learning rate 0.001, batch size 64 and seed 42.
 
-The evaluation script records accuracy, mean top-class confidence and binary Brier score on both validation splits. Brier score is the mean squared difference between the class-1 probability and the binary label. Lower values indicate smaller probability errors. Measured Camelyon17 validation results are pending.
+## Validation results
 
-## Repository layout
+| Split | Hospital IDs | Patches | Accuracy | Mean confidence | Binary Brier ↓ | ECE ↓ |
+|---|---|---:|---:|---:|---:|---:|
+| `id_val` | 0, 3, 4 | 33,560 | 93.75% | 93.74% | 0.0469 | 0.36 pp |
+| `val` | 1 | 34,904 | 87.64% | 92.53% | 0.0952 | 4.89 pp |
 
-```text
-baseline/
-    data/
-        toy_predictions.csv
-    settings.py
-    01_compare_confidence.py
-    02_inspect_dataset.py
-    03_train_linear_probe.py
-    04_evaluate_validation.py
-    requirements.txt
-experiments/
-    fine_tuning/
-    calibration/
-    adapters/
-models/
-results/
-    toy_summary.csv
-    calibration/
-    figures/
-reports/
-    01_two_hospitals.md
-    literature/
-    protocol/
-    error_analysis/
-README.md
-.gitignore
-```
+Accuracy fell by **6.11 percentage points** at hospital 1. Mean confidence fell by just **1.20 points** using the unrounded results. Binary Brier measures squared error in the predicted probability of class 1. ECE is the patch-count-weighted absolute gap between accuracy and mean predicted-class confidence across seven bins with edges at 50, 60, 70, 80, 90, 95, 99 and 100%.
 
-The numbered scripts form the baseline workflow. The experiment directories are reserved for later comparisons. Store checkpoints in `models/`, numeric outputs and figures in `results/`, and written interpretations in `reports/`.
+![Reliability curves for both validation splits and the number of patches in each bin](assets/06_analyze_calibration/validation_calibration.png)
+
+### High-confidence errors
+
+The stage 05 export contains 68,464 unique patch IDs. Stage 07 separates false negatives (FN) from false positives (FP) at two confidence levels. Each error rate uses all patches in its row as the denominator.
+
+| Split | Confidence | Patches | FN | FP | Error rate |
+|---|---|---:|---:|---:|---:|
+| id_val | 95% to <99% | 7,898 | 149 | 47 | 2.48% |
+| val | 95% to <99% | 7,344 | 343 | 239 | 7.92% |
+| id_val | 99% to 100% | 16,026 | 66 | 8 | 0.46% |
+| val | 99% to 100% | 15,945 | 453 | 127 | 3.64% |
+
+## Slide analysis
+
+### Where the model missed positives
+
+At hospital 1, **376 of 453** false negatives with confidence ≥99% came from slide 16. On that slide the model missed 376 of 2,502 actual positives in the confidence band (15.03%). On slide 13 it missed 5 of 5,738 (0.09%).
+
+The review sampled 12 FN/TP pairs and 12 FP/TN pairs across slides. All 24 pairs in this run had a same-slide control. The panels show examples across slides, so their composition should not be used to estimate error prevalence.
+
+![Missed positives paired with correctly classified positives](assets/08_review_high_confidence_errors/fn_vs_tp.png)
+
+<details><summary>View false positives and their same-slide negative controls</summary>
+
+![False positives paired with correctly classified negatives](assets/08_review_high_confidence_errors/fp_vs_tn.png)
+
+</details>
+
+### How bright area relates to misses
+
+Stage 09 measured the fraction of each original RGB patch with **all three channels ≥220/255**. Across all confidence levels, missed positives on slide 16 had a median bright area of **48.21%**, compared with **3.67%** for correctly classified positives. On slide 13 the corresponding medians were **0.07%** and **0.14%**.
+
+![Patch coordinates showing true positives and false negatives on slides 16 and 13](assets/09_analyze_slide_error_patterns/positive_patch_maps.png)
+
+![Cumulative distributions of bright area in correctly detected and missed positives](assets/09_analyze_slide_error_patterns/bright_area_distributions.png)
+
+Stage 10 checked the other eight slides from hospital 1 using the same brightness definition. The table gives **missed positives / actual positives** for all confidence levels. An empty bin has no rate.
+
+| Slide | 0–<10% bright | 10–<30% | 30–<50% | 50–100% |
+|---|---:|---:|---:|---:|
+| 16 · reference | 57/2,298 | 119/757 | 308/550 | 427/489 |
+| 17 | 85/546 | 18/46 | 18/30 | 5/7 |
+| 12 | — | 8/24 | 28/79 | 18/54 |
+| 11 | 691/3,226 | — | — | — |
+
+Slide 17 also showed increasing error rates with bright area, although its brightest bin contained only seven patches. Slide 12 stayed near 33–35% across its populated bins. Slide 11 alone accounted for **691 of 1,054 misses** across the eight remaining slides, all in the lowest brightness bin. Bright area describes a slide-specific association. Nearby patches share tissue context, and these results come from one development hospital and one model run.
+
+![False-negative rates with counts for the eight remaining slides](assets/10_validate_brightness_error_patterns/remaining_slides.png)
+
+<details><summary>View the same heatmap for reference slides 13 and 16</summary>
+
+![Error counts and rates on the two reference slides](assets/10_validate_brightness_error_patterns/reference_slides.png)
+
+</details>
 
 ## Reproduction
 
-Run from the repository root. The worked example uses the Python standard library.
+Extract the labeled archive to `baseline/data/camelyon17_v1.0/` so that `metadata.csv` and `patches/` sit side by side. Install matching PyTorch and torchvision builds for your device and the dependencies in `baseline/requirements.txt`. The analysis scripts also use pandas, NumPy, Pillow and Matplotlib. The first training run downloads the ImageNet weights if they are absent from the local cache.
 
-```bash
-python baseline/01_compare_confidence.py
-```
+Run the scripts below in numerical order using **Run** in PyCharm, or run an individual script from the repository root, for example `python baseline/06_analyze_calibration.py`. Scripts 06–07 read the exported predictions. Scripts 08–10 also read the original metadata and patch images. None of stages 06–10 require model retraining.
 
-For the image baseline, extract the labeled archive so that the metadata file is at `baseline/data/camelyon17_v1.0/metadata.csv` alongside the `patches/` directory. Install a matching PyTorch and torchvision build for your device. The first training run downloads the ImageNet weights if they are absent from the local cache.
+| Stage | Script in `baseline/` | Output |
+|---|---|---|
+| 01 | `01_compare_confidence.py` | Worked example in `results/toy_summary.csv` |
+| 02 | `02_inspect_dataset.py` | Split, hospital and class counts |
+| 03 | `03_train_linear_probe.py` | `models/resnet18_linear_head.pt` |
+| 04 | `04_evaluate_validation.py` | `results/validation_metrics.csv` |
+| 05 | `05_export_validation_predictions.py` | `validation_predictions.csv` with original dataset IDs, labels, probabilities and confidence |
+| 06 | `06_analyze_calibration.py` | `calibration_bins.csv` and reliability figure |
+| 07 | `07_analyze_high_confidence_errors.py` | `high_confidence_errors.csv` and `high_confidence_error_summary.csv` |
+| 08 | `08_review_high_confidence_errors.py` | `visual_review_samples.csv`, `visual_review_slide_summary.csv` and two paired-image panels |
+| 09 | `09_analyze_slide_error_patterns.py` | `slide_positive_patch_details.csv`, `slide_error_pattern_summary.csv`, coordinate maps and brightness distributions |
+| 10 | `10_validate_brightness_error_patterns.py` | `brightness_error_by_slide.csv` and two slide-level heatmaps |
 
-```bash
-python -m pip install -r baseline/requirements.txt
-python baseline/02_inspect_dataset.py
-python baseline/03_train_linear_probe.py
-python baseline/04_evaluate_validation.py
-```
-
-Training writes `models/resnet18_linear_head.pt`. Evaluation writes `results/validation_metrics.csv`. Each rerun replaces the corresponding file.
-
-## Evaluation scope
-
-The worked example uses hand-written probabilities. The image baseline will supply the first empirical comparison. Mean confidence can hide differences between probability ranges, so the validation analysis will also need accuracy by confidence range. Results from a single held-out hospital describe that particular transfer.
+Numeric outputs are written to `results/`. Figures are saved as PNGs in `assets/<script_stem>/`. Each rerun replaces that stage's outputs. Hospital 2 (`test`) is reserved for final evaluation. The next planned experiment compares continued head-only training with fine-tuning the last ResNet block from the same checkpoint.
