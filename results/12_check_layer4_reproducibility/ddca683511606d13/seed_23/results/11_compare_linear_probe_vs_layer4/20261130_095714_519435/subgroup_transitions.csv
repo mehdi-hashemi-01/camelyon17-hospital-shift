@@ -1,0 +1,10 @@
+group,patches,before,after,missed_before,missed_after,corrected,regressed
+slide11_positive,3226,baseline,fc_only,691,787,3,99
+slide11_positive,3226,baseline,layer4_fc,691,384,326,19
+slide11_positive,3226,fc_only,layer4_fc,787,384,413,10
+slide16_bright_positive,1039,baseline,fc_only,735,639,101,5
+slide16_bright_positive,1039,baseline,layer4_fc,735,440,315,20
+slide16_bright_positive,1039,fc_only,layer4_fc,639,440,241,42
+slide17_bright_positive,37,baseline,fc_only,23,20,3,0
+slide17_bright_positive,37,baseline,layer4_fc,23,13,13,3
+slide17_bright_positive,37,fc_only,layer4_fc,20,13,10,3
