@@ -1,0 +1,19 @@
+{
+  "model": "layer4_fc",
+  "seeds": [
+    42,
+    11,
+    23
+  ],
+  "budget": 128,
+  "method": "balanced_128",
+  "development_mean_nll": {
+    "balanced_128": 0.2850246145689707,
+    "uniform_128": 0.28765932814453393
+  },
+  "hospital": 2,
+  "split_seed": 1701,
+  "calibration_patients": 2,
+  "primary_metric": "equal-patient NLL",
+  "evaluation": "All remaining patients; raw, source and adapted on identical IDs"
+}

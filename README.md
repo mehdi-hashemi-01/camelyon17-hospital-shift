@@ -8,7 +8,7 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-ResNet--18-EE4C2C?logo=pytorch&logoColor=white)
 [![Dataset](https://img.shields.io/badge/Dataset-Camelyon17-F7C948)](#dataset)
 ![Validation patches](https://img.shields.io/badge/Validation_patches-68%2C464-25665B)
-![Stages](https://img.shields.io/badge/Analysis-14_stages-25665B)
+![Stages](https://img.shields.io/badge/Analysis-17_stages-25665B)
 
 [Overview](#overview) · [Dataset](#dataset) · [Key findings](#key-findings) · [Results](#results) · [Methodology](#methodology) · [Run locally](#run-locally)
 
@@ -18,7 +18,7 @@
 
 A classifier trained on three hospitals reached 93.75% accuracy on source validation. At hospital 1 its accuracy fell to 87.64%, yet its mean confidence stayed above 92%. This study traces that gap to individual slides, tests whether fine-tuning recovers missed positives, and measures how many labeled patches from a new hospital help calibrate confidence.
 
-> Hospital 1 is the development hospital. The final calibration experiment evaluates each patient using temperatures fitted on other patients. Hospital 2 is reserved for final evaluation.
+> Hospital 1 is the development hospital. Its results determined the sampling protocol before evaluation at hospital 2. There, target calibration lowered mean patient NLL, although only two of seven patients benefited.
 
 ## Research questions
 
@@ -37,8 +37,8 @@ Each observation is a 96 × 96 RGB tissue patch. The positive class indicates tu
 |---|---|---:|---|
 | `train` | 0, 3, 4 | 302,436 | Train the classifier |
 | `id_val` | 0, 3, 4 | 33,560 | Evaluate source performance and fit the stage 13 temperature |
-| `val` | 1 | 34,904 | Study hospital shift and, in stage 14, evaluate calibration on patients held out one at a time |
-| `test` | 2 | 85,054 | Reserved for final evaluation |
+| `val` | 1 | 34,904 | Study hospital shift and, in stages 14–16, evaluate calibration on patients held out one at a time |
+| `test` | 2 | 85,054 | Stage 17 uses 128 labels from two patients for calibration and 47,888 patches from seven other patients for evaluation |
 
 [WILDS benchmark paper](https://proceedings.mlr.press/v139/koh21a.html) · [Camelyon17 v1.0 labeled dataset archive](https://huggingface.co/datasets/pangwei/wilds-camelyon17/resolve/main/camelyon17_v1.0.tar.gz?download=true)
 
@@ -50,8 +50,10 @@ Each observation is a 96 × 96 RGB tissue patch. The positive class indicates tu
 | Mean baseline confidence at hospital 1 | 92.53% |
 | Hospital 1 false negatives at ≥99% confidence traced to slide 16 | 376 of 453 |
 | Average accuracy gain over head-only continuation | +2.52 pp |
-| Mean patient NLL, source → 128 → 512 target patches | 0.3338 → 0.2892 → 0.2846 |
+| Hospital 1 · single-draw mean patient NLL, source → 128 → 512 target patches | 0.3338 → 0.2892 → 0.2846 |
 | Patients with lower NLL at 512 patches than with source calibration | The same 5 of 8 in every seed |
+| Hospital 2 · mean patient NLL, source → target | 0.2555 → 0.2501 |
+| Hospital 2 · patients with lower NLL after target calibration | The same 2 of 7 in every seed |
 
 ![Baseline reliability curves and patch counts on source and target validation](assets/06_analyze_calibration/validation_calibration.png)
 
@@ -206,9 +208,63 @@ The signed gap is mean confidence minus observed accuracy among predictions in t
 
 Both target budgets reduced mean patient NLL in every seed. Moving from source calibration to 128 labels reduced NLL by **0.0446** on average. Adding another 384 labels reduced it by a further **0.0045**, with seed 11 favoring the smaller budget. At 512 labels, the same five patients improved in every seed. Patients `021`, `022` and `024` had higher NLL in all three. Patients `034` and `039` saw the largest average reductions (0.1550 and 0.1504). The mean therefore captures a real trade-off across patients.
 
-The 128-label budget is a useful starting point for this hospital. Each fold used one fixed draw, so the results measure variation across continuation seeds and held-out patients but leave uncertainty about the choice of calibration patches. A repeat with several draws per fold would quantify that uncertainty before choosing a budget for another hospital.
+The 128-label budget is a useful starting point for this hospital. Each fold used one fixed draw, so the results measure variation across continuation seeds and held-out patients but leave uncertainty about the choice of calibration patches. Stages 15 and 16 repeat the draws to measure this variation before selecting the hospital 2 protocol.
 
 [Per-seed summary](results/14_calibration_summary.csv) · [Per-patient metrics and fitted temperatures](results/14_patient_metrics.csv) · [Ranked calibration patch IDs by fold](results/14_calibration_samples.csv)
+
+### 9. Does a larger label budget help across repeated draws?
+
+Stage 15 repeated the hospital 1 experiment **30 times per held-out patient**. Each draw supplied the same patches to all three models. The first 128 patches were also part of the 512-patch sample, allowing a paired comparison on identical evaluation patients.
+
+| Seed | Mean NLL · 128 patches | Mean NLL · 512 patches | Draws where 128 beat source | Draws where 512 beat 128 |
+|--:|--:|--:|--:|--:|
+| 42 | 0.2756 | 0.2726 | 29/30 | 15/30 |
+| 11 | 0.3046 | 0.2997 | 29/30 | 14/30 |
+| 23 | 0.2828 | 0.2770 | 28/30 | 19/30 |
+
+Moving from 128 to 512 labels reduced mean patient NLL from **0.2877 to 0.2831**. The typical paired difference was smaller. One draw, visible as the trough at draw 5, favored the larger budget in all three seeds. As a sensitivity check, omitting that draw reduces the mean advantage from 0.0046 to 0.0018. All 30 draws contribute to the reported results.
+
+![Paired NLL differences for the two budgets and frequency of improvement for each hospital 1 patient](assets/15_patient_comparison.png)
+
+[Per-seed comparison](results/15_comparison.csv) · [Results by draw](results/15_draw_metrics.csv) · [Patient metrics](results/15_patient_metrics.csv)
+
+### 10. Which patients should supply the 128 patches?
+
+Stage 16 compared drawing uniformly from the patch pool with drawing **18 or 19 patches from each of the seven available patients**. The uniform arm reused the exact 128-patch samples from stage 15.
+
+| Seed | Uniform NLL | Patient-balanced NLL | Draws favoring balanced sampling |
+|--:|--:|--:|--:|
+| 42 | 0.2756 | 0.2750 | 13/30 |
+| 11 | 0.3046 | 0.3011 | 15/30 |
+| 23 | 0.2828 | 0.2789 | 15/30 |
+
+Balanced sampling had the lower mean NLL across patients, draws and seeds (**0.2850 vs 0.2877**), which selected it for hospital 2. The margin depended on the draw. Omitting draw 5 in a sensitivity check reverses the order slightly (uniform 0.2847, balanced 0.2850). The final protocol used the full development results.
+
+![Paired NLL differences between sampling designs and improvement over source calibration by patient](assets/16_patient_comparison.png)
+
+[Sampling comparison](results/16_comparison.csv) · [Results by draw](results/16_draw_metrics.csv) · [Final protocol](results/16_final_protocol.json)
+
+### 11. Does the selected protocol transfer to hospital 2?
+
+Stage 17 fitted one temperature per continuation seed using **64 labeled patches each from patients `044` and `051`**. Every method was scored on the same **47,888 patches from seven other patients**. Each patient receives equal weight within a seed, and each seed receives equal weight in the table.
+
+| Calibration | Mean patient NLL ↓ | Binary Brier ↓ | ECE ↓ | Signed gap at 95–<99% | Accuracy |
+|:--|--:|--:|--:|--:|--:|
+| Raw | 0.2604 | 0.07441 | 4.62 pp | +5.09 pp | 90.01% |
+| Source temperature | 0.2555 | 0.07393 | **4.46 pp** | +4.39 pp | 90.01% |
+| Target · 128 balanced patches | **0.2501** | **0.07348** | 6.30 pp | −1.48 pp | 90.01% |
+
+Target calibration reduced mean NLL for seeds 11 and 23 and raised it for seed 42. The patient pattern was consistent across all three seeds. Patients **`042` and `052`** improved each time. Patients `040`, `041`, `045`, `046` and `048` had lower NLL with the source temperature.
+
+![Hospital 2 NLL difference from source calibration for each held-out patient and continuation seed](assets/17_final_hospital.png)
+
+*Below zero, the method assigned higher probability to the observed labels on average, as measured by NLL. Each panel shows the same seven patients.*
+
+Patient `052` contributed 12,742 evaluation patches and had the largest improvement. Giving every patch equal weight makes the source-to-target change appear larger (0.3344 → 0.2998). As a sensitivity check, averaging equally over the six other patients gives **0.0211 higher** NLL with target calibration. The primary result includes all seven patients.
+
+The target temperatures ranged from 1.89 to 2.19. They softened confidence enough to bring the signed gap in the 95–<99% band closer to zero, while ECE across all bins increased in every seed. Predictions can move between bins after scaling. This experiment supports a small average gain in NLL on this split, with substantial differences between patients.
+
+[Final summary](results/17_final_summary.csv) · [Patient metrics and temperatures](results/17_patient_metrics.csv) · [Calibration and evaluation patch IDs](results/17_patient_split.csv.gz)
 
 ## Methodology
 
@@ -217,9 +273,9 @@ The 128-label budget is a useful starting point for this hospital. Each fold use
 | Baseline and fine-tuning | Patch-level metrics on fixed validation splits. Paired comparisons follow the same patch IDs. |
 | Slide brightness | Fraction of pixels with all three RGB channels at least 220/255. False-negative rates use actual positive patches as the denominator. |
 | Temperature scaling | A positive temperature rescales the log-odds. NLL scores the probability assigned to the true class. Lower is better. |
-| Target calibration | Hold out one patient per fold. Average metrics equally across patients, then across seeds. The 128-patch sample is nested in the 512-patch draw. |
+| Hospital 1 target calibration | Hold out one patient per fold. Average metrics equally across patients, then across seeds. The 128-patch sample is nested in the 512-patch draw. |
 
-Hospital 1 informed error analysis, model development and target calibration. Its eight patients recur across three continuations of a single initial checkpoint. The reported seed spread describes sensitivity to continuation training order. Hospital 2 remains reserved, so the study through stage 14 establishes performance on the development hospital only.
+Hospital 1 informed error analysis, model development and target calibration. Its eight patients recur across three continuations of a single initial checkpoint. The reported seed spread describes sensitivity to continuation training order. The 30 draws measure sensitivity to patch selection within these eight patients. At hospital 2, the budget and sampling rule were fixed before testing. The final result covers one calibration pair and seven evaluation patients shared across seeds.
 
 ## Analysis workflow
 
@@ -239,6 +295,9 @@ Hospital 1 informed error analysis, model development and target calibration. It
 | 12 | [`12_check_layer4_reproducibility.py`](baseline/12_check_layer4_reproducibility.py) | Per-seed deltas, paired summary statistics and subgroup changes |
 | 13 | [`13_calibrate_layer4_temperature.py`](baseline/13_calibrate_layer4_temperature.py) | Temperature metrics, seven-bin reliability tables and before/after curves |
 | 14 | [`14_compare_source_target_calibration.py`](baseline/14_compare_source_target_calibration.py) | Patient-held-out metrics, ranked patch IDs, per-seed summary and NLL figure |
+| 15 | [`15_repeat_target_calibration.py`](baseline/15_repeat_target_calibration.py) | Paired budget comparisons across 30 draws, patient metrics and sample IDs |
+| 16 | [`16_compare_patient_sampling.py`](baseline/16_compare_patient_sampling.py) | Uniform vs patient-balanced sampling and the hospital 2 protocol |
+| 17 | [`17_evaluate_final_hospital.py`](baseline/17_evaluate_final_hospital.py) | Final patient split, patient-level metrics, summary and figure |
 
 ## Run locally
 
@@ -258,6 +317,14 @@ python baseline/14_compare_source_target_calibration.py
 ```
 
 The three stage 14 CSVs are written directly to `results/` and the figure to `assets/14_patient_nll.png`. In the sample manifest, ranks 1–128 reconstruct the smaller calibration set and ranks 1–512 reconstruct the larger one for each held-out patient.
+
+Stages 15–16 run on CPU with the same prediction CSVs and metadata as stage 14. Keep `calibration_study.py` beside the numbered scripts. Stage 17 reads the protocol written by stage 16, the stage 03 checkpoint, the three Layer4 updates and the hospital 2 patch images. It checks restored weights against the saved validation predictions and can rebuild a missing update from the original training data.
+
+```bash
+python baseline/15_repeat_target_calibration.py
+python baseline/16_compare_patient_sampling.py
+python baseline/17_evaluate_final_hospital.py
+```
 
 ## Repository structure
 
