@@ -1,30 +1,33 @@
-<div align="center">
-
 # Camelyon17 Hospital Shift
 
-**How reliable is a tumor-patch classifier when the hospital changes?**
+**How much can we trust a tumor-patch classifier's confidence when the hospital changes?**
 
-*Histopathology · Domain generalization · Confidence calibration · Slide-level error analysis*
+This project follows a ResNet-18 classifier from a frozen-backbone baseline to a patient-held-out calibration experiment. The baseline was right on **87.64%** of patches at the development hospital but assigned its predictions **92.53%** mean confidence. Fine-tuning the last residual block improved classification. Adjusting the model's confidence required a separate experiment.
 
-[![PyTorch](https://img.shields.io/badge/PyTorch-ResNet--18-EE4C2C?logo=pytorch&logoColor=white)](#baseline)
-[![Dataset](https://img.shields.io/badge/WILDS-Camelyon17-087E8B)](#dataset)
-[![Workflow](https://img.shields.io/badge/Research-Stages_01--13-475569)](#research-stages)
+**Main finding.** Fitting a temperature with **128 labeled patches from other patients at the same hospital** reduced mean held-out patient negative log-likelihood (NLL) from **0.3338 to 0.2892**. With 512 patches it reached **0.2846**. The larger budget helped five of eight patients against source calibration in every seed. The other three consistently did worse.
 
-[Overview](#overview) · [Key results](#key-results) · [Visual error analysis](#visual-error-analysis) · [Fine-tuning and calibration](#fine-tuning-and-calibration) · [Research stages](#research-stages) · [Reproduce](#reproduction)
+[Study design](#study-design) · [Baseline and errors](#baseline-results) · [Fine-tuning](#fine-tuning-and-calibration) · [Patient-held-out calibration](#patient-held-out-calibration) · [Scripts and outputs](#research-stages) · [Reproduction](#reproduction)
 
-<img src="assets/06_analyze_calibration/validation_calibration.png" width="92%" alt="Reliability curves and patch counts for source hospitals and the held-out validation hospital" />
+## Study design
 
-*For the frozen-backbone baseline at hospital 1, mean confidence reached 92.53% while accuracy reached 87.64%.*
+Each observation is a 96 × 96 RGB tissue patch. The positive class indicates tumor tissue in the central 32 × 32 region. Patches are nested within slides and patients. The official hospital split defines which data each experiment can use.
 
-</div>
+| Split | Hospitals | Patches | Use |
+|---|---|---:|---|
+| `train` | 0, 3, 4 | 302,436 | Train the classifier |
+| `id_val` | 0, 3, 4 | 33,560 | Evaluate source performance and fit the stage 13 temperature |
+| `val` | 1 | 34,904 | Study hospital shift and, in stage 14, evaluate calibration on patients held out one at a time |
+| `test` | 2 | 85,054 | Reserved for final evaluation |
 
-## Overview
+[WILDS benchmark paper](https://proceedings.mlr.press/v139/koh21a.html) · [Camelyon17 v1.0 labeled dataset archive](https://huggingface.co/datasets/pangwei/wilds-camelyon17/resolve/main/camelyon17_v1.0.tar.gz?download=true)
 
-Camelyon17 Hospital Shift follows the same ResNet-18 predictions from a hospital-level score down to individual tissue patches. The calibration curve above shows how confidence transfers. The paired images and slide maps below show where the classifier missed positives.
+### From a confidence example to a trained baseline
 
-## Key results
+Stage 01 uses eight synthetic patches to illustrate why two classifiers can have the same accuracy and different confidence. Both get three of four source examples and two of four target examples right. One reports 75% confidence on average and the other 95%. [Worked example](reports/01_two_hospitals.md)
 
-### Frozen-backbone baseline
+Stage 02 checks the real dataset's split, hospital and label counts. Stage 03 trains a two-class linear head on an ImageNet-pretrained ResNet-18 for one epoch with Adam (learning rate 0.001, batch size 64, seed 42). Patches retain their original resolution. The backbone weights and batch normalization statistics stay fixed. Stage 04 evaluates both validation splits. Stage 05 exports one row per patch and checks the results against stage 04.
+
+## Baseline results
 
 | Split | Hospital IDs | Patches | Accuracy | Mean confidence | Binary Brier ↓ | ECE ↓ |
 |---|---|---:|---:|---:|---:|---:|
@@ -32,6 +35,8 @@ Camelyon17 Hospital Shift follows the same ResNet-18 predictions from a hospital
 | `val` | 1 | 34,904 | 87.64% | 92.53% | 0.0952 | 4.89 pp |
 
 Accuracy fell by **6.11 percentage points** at hospital 1. Mean confidence fell by just **1.20 points** using the unrounded results. Binary Brier measures squared error in the predicted probability of class 1. ECE is the patch-count-weighted absolute gap between accuracy and mean predicted-class confidence across seven bins with edges at 50, 60, 70, 80, 90, 95, 99 and 100%.
+
+![Baseline reliability curves and patch counts on source and target validation](assets/06_analyze_calibration/validation_calibration.png)
 
 ### High-confidence predictions
 
@@ -139,40 +144,44 @@ All three calibration metrics improved for seeds 42 and 11 and worsened slightly
 
 <p align="center"><a href="assets/13_temperature_reliability.png"><img src="assets/13_temperature_reliability.png" width="88%" alt="Source and hospital 1 reliability curves before and after scaling for all three seeds" /></a></p>
 
-## Dataset
+## Patient-held-out calibration
 
-Each input is a 96 × 96 RGB tissue patch. The binary label records whether the central 32 × 32 region contains any tumor tissue. The hospital defines the domain. Multiple patches can come from the same slide.
+**Stage 14 asks whether labels from a new hospital help calibrate predictions for its other patients.** Hospital 1 has eight patients and ten slides. Each fold holds out one entire patient, including every slide from that patient. A fixed draw selects 512 distinct patches from the other seven patients. The first 128 form the smaller budget. The same patch IDs and evaluation folds are used for all three continuation seeds.
 
-| Official split | Role in this project |
-|---|---|
-| train | Fit the classifier using patches from three source hospitals |
-| id_val | Measure performance on held-out patches from source hospitals |
-| val | Measure performance at a fourth hospital during development |
-| test | Reserve the fifth hospital for the final study |
+Each model is evaluated four ways on the same held-out patches: raw probabilities, the saved source temperature from stage 13, and two temperatures fitted by minimizing NLL on the target calibration samples. Accuracy stays identical across all four methods for every patient and seed. The question is how much probability the model assigns to the correct label.
 
-[WILDS benchmark paper](https://proceedings.mlr.press/v139/koh21a.html) · [Dataset archive, labeled v1.0, 10.7 GB](https://huggingface.co/datasets/pangwei/wilds-camelyon17/resolve/main/camelyon17_v1.0.tar.gz?download=true)
+### Results by calibration budget
 
-## Baseline
+Each patient receives equal weight within a seed, then the three seeds receive equal weight. Stage 13 instead pooled all hospital 1 patches. Patient patch counts range from 1,275 to 10,404, so these two summaries answer different questions.
 
-The first training script fits a two-class linear head on ImageNet-pretrained ResNet-18 features. Images keep their original size. The backbone weights and batch normalization statistics remain fixed. The head trains for one pass over the official training split with Adam, learning rate 0.001, batch size 64 and seed 42.
-
-<details>
-<summary>Worked example · two hospitals, eight synthetic patches</summary>
-
-Eight synthetic patches illustrate confidence under hospital shift. Each classifier predicts class 1 when its probability reaches 0.5. Confidence is the probability assigned to the chosen class.
-
-| Hospital | Correct (both models) | Accuracy | Model A confidence | Model B confidence |
+| Calibration | Mean patient NLL ↓ | Binary Brier ↓ | ECE ↓ | Signed gap at 95–<99% |
 |---|---:|---:|---:|---:|
-| Source | 3/4 | 75% | 75% | 95% |
-| Unseen | 2/4 | 50% | 75% | 95% |
+| Raw (`T = 1`) | 0.3440 | 0.08683 | 5.60 pp | +9.87 pp |
+| Source temperature | 0.3338 | 0.08626 | 5.31 pp | +9.14 pp |
+| Target · 128 patches | 0.2892 | 0.08405 | 4.60 pp | +2.39 pp |
+| Target · 512 patches | **0.2846** | **0.08388** | **4.56 pp** | **+1.12 pp** |
 
-[Input predictions](baseline/data/toy_predictions.csv) · [Calculated results](results/toy_summary.csv) · [Hand calculation](reports/01_two_hospitals.md)
+The signed gap is mean confidence minus observed accuracy among predictions in the 95–<99% band. A positive value indicates overconfidence. Scaling changes which patches enter that band. Its smaller mean gap can also hide patients with gaps of opposite signs. The patient CSV gives the count and gap for each fold.
 
-</details>
+| Seed | Source NLL | Target 128 NLL | Target 512 NLL | Patients with lower NLL than source (128 / 512) |
+|---:|---:|---:|---:|---:|
+| 42 | 0.3181 | 0.2798 | 0.2748 | 5 of 8 / 5 of 8 |
+| 11 | 0.3560 | **0.2978** | 0.3011 | 5 of 8 / 5 of 8 |
+| 23 | 0.3272 | 0.2898 | 0.2778 | 4 of 8 / 5 of 8 |
+
+![Patient-level differences in NLL relative to source calibration across three continuation seeds](assets/14_patient_nll.png)
+
+*Each thin line follows one held-out patient. Below zero, that patient's NLL is lower than with the source temperature. The orange line gives each patient equal weight.*
+
+Both target budgets reduced mean patient NLL in every seed. Moving from source calibration to 128 labels reduced NLL by **0.0446** on average. Adding another 384 labels reduced it by a further **0.0045**, with seed 11 favoring the smaller budget. At 512 labels, the same five patients improved in every seed. Patients `021`, `022` and `024` had higher NLL in all three. Patients `034` and `039` saw the largest average reductions (0.1550 and 0.1504). The mean therefore captures a real trade-off across patients.
+
+The 128-label budget is a useful starting point for this hospital. Each fold used one fixed draw, so the results measure variation across continuation seeds and held-out patients but leave uncertainty about the choice of calibration patches. A repeat with several draws per fold would quantify that uncertainty before choosing a budget for another hospital.
+
+[Per-seed summary](results/14_calibration_summary.csv) · [Per-patient metrics and fitted temperatures](results/14_patient_metrics.csv) · [Ranked calibration patch IDs by fold](results/14_calibration_samples.csv)
 
 ## Research stages
 
-| Stage |Script in `baseline/` | Output |
+| Stage | Script in `baseline/` | Output |
 |---|---|---|
 | 01 | [`01_compare_confidence.py`](baseline/01_compare_confidence.py) | Worked example in `results/toy_summary.csv` |
 | 02 | [`02_inspect_dataset.py`](baseline/02_inspect_dataset.py) | Split, hospital and class counts |
@@ -187,6 +196,7 @@ Eight synthetic patches illustrate confidence under hospital shift. Each classif
 | 11 | [`11_compare_linear_probe_vs_layer4.py`](baseline/11_compare_linear_probe_vs_layer4.py) | Paired predictions, validation metrics, subgroup transitions and weight updates |
 | 12 | [`12_check_layer4_reproducibility.py`](baseline/12_check_layer4_reproducibility.py) | Per-seed deltas, paired summary statistics and subgroup changes |
 | 13 | [`13_calibrate_layer4_temperature.py`](baseline/13_calibrate_layer4_temperature.py) | Temperature metrics, seven-bin reliability tables and before/after curves |
+| 14 | [`14_compare_source_target_calibration.py`](baseline/14_compare_source_target_calibration.py) | Patient-held-out metrics, ranked patch IDs, per-seed summary and NLL figure |
 
 ## Reproduction
 
@@ -198,6 +208,15 @@ Stages 11–12 require the original stage 03 checkpoint, the dataset and `settin
 
 Stage 13 runs on CPU using NumPy, pandas, SciPy and Matplotlib. The `files` mapping at the top of the script points to the three recorded prediction CSVs. Update these paths when using your own runs. Its outputs are written directly to [temperature metrics](results/13_temperature_metrics.csv), [reliability bins](results/13_reliability_bins.csv) and [the PNG figure](assets/13_temperature_reliability.png).
 
+Stage 14 also runs on CPU. It reads the same three prediction CSVs, the stage 13 temperatures and the original metadata. If your run folders differ, update `FILES` in the stage 14 script to match the stage 13 inputs. From the repository root, run:
+
+```bash
+python baseline/13_calibrate_layer4_temperature.py
+python baseline/14_compare_source_target_calibration.py
+```
+
+The three stage 14 CSVs are written directly to `results/` and the figure to `assets/14_patient_nll.png`. In the sample manifest, ranks 1–128 reconstruct the smaller calibration set and ranks 1–512 reconstruct the larger one for each held-out patient.
+
 ## Evaluation scope
 
-Stages 11–13 cover three continuation seeds from one initial checkpoint and one held-out development hospital. The spread across seeds measures sensitivity to continuation training order. Source calibration scores use the same split used to fit the temperature. Hospital 1 measures transfer of that calibration. Hospital 2 remains reserved for final evaluation.
+Hospital 1 informed error analysis, model development and target calibration. Its eight patients recur across three continuations of a single initial checkpoint. The reported seed spread describes sensitivity to continuation training order. Hospital 2 remains reserved, so the study through stage 14 establishes performance on the development hospital only.
