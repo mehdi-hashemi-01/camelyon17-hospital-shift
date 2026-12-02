@@ -1,14 +1,35 @@
+<div align="center">
+
 # Camelyon17 Hospital Shift
 
-**How much can we trust a tumor-patch classifier's confidence when the hospital changes?**
+**Tumor patch classification, slide-level errors, and confidence calibration across hospitals**
 
-This project follows a ResNet-18 classifier from a frozen-backbone baseline to a patient-held-out calibration experiment. The baseline was right on **87.64%** of patches at the development hospital but assigned its predictions **92.53%** mean confidence. Fine-tuning the last residual block improved classification. Adjusting the model's confidence required a separate experiment.
+![Python](https://img.shields.io/badge/Python-Analysis-3776AB?logo=python&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-ResNet--18-EE4C2C?logo=pytorch&logoColor=white)
+[![Dataset](https://img.shields.io/badge/Dataset-Camelyon17-F7C948)](#dataset)
+![Validation patches](https://img.shields.io/badge/Validation_patches-68%2C464-25665B)
+![Stages](https://img.shields.io/badge/Analysis-14_stages-25665B)
 
-**Main finding.** Fitting a temperature with **128 labeled patches from other patients at the same hospital** reduced mean held-out patient negative log-likelihood (NLL) from **0.3338 to 0.2892**. With 512 patches it reached **0.2846**. The larger budget helped five of eight patients against source calibration in every seed. The other three consistently did worse.
+[Overview](#overview) · [Dataset](#dataset) · [Key findings](#key-findings) · [Results](#results) · [Methodology](#methodology) · [Run locally](#run-locally)
 
-[Study design](#study-design) · [Baseline and errors](#baseline-results) · [Fine-tuning](#fine-tuning-and-calibration) · [Patient-held-out calibration](#patient-held-out-calibration) · [Scripts and outputs](#research-stages) · [Reproduction](#reproduction)
+</div>
 
-## Study design
+## Overview
+
+A classifier trained on three hospitals reached 93.75% accuracy on source validation. At hospital 1 its accuracy fell to 87.64%, yet its mean confidence stayed above 92%. This study traces that gap to individual slides, tests whether fine-tuning recovers missed positives, and measures how many labeled patches from a new hospital help calibrate confidence.
+
+> Hospital 1 is the development hospital. The final calibration experiment evaluates each patient using temperatures fitted on other patients. Hospital 2 is reserved for final evaluation.
+
+## Research questions
+
+| Question | Analysis |
+|:--|:--|
+| How does confidence change at a new hospital? | Compare accuracy, Brier score and reliability across validation splits. |
+| Where do confident errors occur? | Pair errors with same-slide controls and map missed positives against bright area. |
+| Can fine-tuning recover missed positives? | Compare head-only and last-block training across three continuation seeds. |
+| How much can target labels help? | Compare source calibration with 128 or 512 patches from other patients. |
+
+## Dataset
 
 Each observation is a 96 × 96 RGB tissue patch. The positive class indicates tumor tissue in the central 32 × 32 region. Patches are nested within slides and patients. The official hospital split defines which data each experiment can use.
 
@@ -21,13 +42,28 @@ Each observation is a 96 × 96 RGB tissue patch. The positive class indicates tu
 
 [WILDS benchmark paper](https://proceedings.mlr.press/v139/koh21a.html) · [Camelyon17 v1.0 labeled dataset archive](https://huggingface.co/datasets/pangwei/wilds-camelyon17/resolve/main/camelyon17_v1.0.tar.gz?download=true)
 
-### From a confidence example to a trained baseline
+## Key findings
+
+| Metric | Result |
+|:--|--:|
+| Baseline accuracy, source → hospital 1 | 93.75% → 87.64% |
+| Mean baseline confidence at hospital 1 | 92.53% |
+| Hospital 1 false negatives at ≥99% confidence traced to slide 16 | 376 of 453 |
+| Average accuracy gain over head-only continuation | +2.52 pp |
+| Mean patient NLL, source → 128 → 512 target patches | 0.3338 → 0.2892 → 0.2846 |
+| Patients with lower NLL at 512 patches than with source calibration | The same 5 of 8 in every seed |
+
+![Baseline reliability curves and patch counts on source and target validation](assets/06_analyze_calibration/validation_calibration.png)
+
+## Results
+
+### 1. From a confidence example to a trained baseline
 
 Stage 01 uses eight synthetic patches to illustrate why two classifiers can have the same accuracy and different confidence. Both get three of four source examples and two of four target examples right. One reports 75% confidence on average and the other 95%. [Worked example](reports/01_two_hospitals.md)
 
 Stage 02 checks the real dataset's split, hospital and label counts. Stage 03 trains a two-class linear head on an ImageNet-pretrained ResNet-18 for one epoch with Adam (learning rate 0.001, batch size 64, seed 42). Patches retain their original resolution. The backbone weights and batch normalization statistics stay fixed. Stage 04 evaluates both validation splits. Stage 05 exports one row per patch and checks the results against stage 04.
 
-## Baseline results
+### 2. Baseline performance across hospitals
 
 | Split | Hospital IDs | Patches | Accuracy | Mean confidence | Binary Brier ↓ | ECE ↓ |
 |---|---|---:|---:|---:|---:|---:|
@@ -36,9 +72,8 @@ Stage 02 checks the real dataset's split, hospital and label counts. Stage 03 tr
 
 Accuracy fell by **6.11 percentage points** at hospital 1. Mean confidence fell by just **1.20 points** using the unrounded results. Binary Brier measures squared error in the predicted probability of class 1. ECE is the patch-count-weighted absolute gap between accuracy and mean predicted-class confidence across seven bins with edges at 50, 60, 70, 80, 90, 95, 99 and 100%.
 
-![Baseline reliability curves and patch counts on source and target validation](assets/06_analyze_calibration/validation_calibration.png)
 
-### High-confidence predictions
+#### High-confidence predictions
 
 The stage 05 export contains 68,464 unique patch IDs. Stage 07 separates false negatives (FN) from false positives (FP) at two confidence levels. Each error rate uses all patches in its row as the denominator.
 
@@ -49,29 +84,27 @@ The stage 05 export contains 68,464 unique patch IDs. Stage 07 separates false n
 | id_val | 99% to 100% | 16,026 | 66 | 8 | 0.46% |
 | val | 99% to 100% | 15,945 | 453 | 127 | 3.64% |
 
-## Visual error analysis
-
-### Where the model missed positives
+### 3. Where the model missed positives
 
 At hospital 1, **376 of 453** false negatives with confidence ≥99% came from slide 16. On that slide the model missed 376 of 2,502 actual positives in the confidence band (15.03%). On slide 13 it missed 5 of 5,738 (0.09%).
 
 The review sampled 12 FN/TP pairs and 12 FP/TN pairs across slides. All 24 pairs in this run had a same-slide control. The panels show examples across slides, so their composition should not be used to estimate error prevalence.
 
-<p align="center"><a href="assets/08_review_high_confidence_errors/fn_vs_tp.png"><img src="assets/08_review_high_confidence_errors/fn_vs_tp.png" width="85%" alt="Missed positives paired with correctly classified positives" /></a></p>
+![Missed positives paired with correctly classified positives](assets/08_review_high_confidence_errors/fn_vs_tp.png)
 
 <details><summary>View false positives and their same-slide negative controls</summary>
 
-<p align="center"><a href="assets/08_review_high_confidence_errors/fp_vs_tn.png"><img src="assets/08_review_high_confidence_errors/fp_vs_tn.png" width="85%" alt="False positives paired with correctly classified negatives" /></a></p>
+![False positives paired with correctly classified negatives](assets/08_review_high_confidence_errors/fp_vs_tn.png)
 
 </details>
 
-### How bright area relates to misses
+### 4. How bright area relates to misses
 
 Stage 09 measured the fraction of each original RGB patch with **all three channels ≥220/255**. Across all confidence levels, missed positives on slide 16 had a median bright area of **48.21%**, compared with **3.67%** for correctly classified positives. On slide 13 the corresponding medians were **0.07%** and **0.14%**.
 
-<p align="center"><a href="assets/09_analyze_slide_error_patterns/positive_patch_maps.png"><img src="assets/09_analyze_slide_error_patterns/positive_patch_maps.png" width="85%" alt="Patch coordinates showing true positives and false negatives on slides 16 and 13" /></a></p>
+![Patch coordinates showing true positives and false negatives on slides 16 and 13](assets/09_analyze_slide_error_patterns/positive_patch_maps.png)
 
-<p align="center"><a href="assets/09_analyze_slide_error_patterns/bright_area_distributions.png"><img src="assets/09_analyze_slide_error_patterns/bright_area_distributions.png" width="85%" alt="Cumulative distributions of bright area in correctly detected and missed positives" /></a></p>
+![Cumulative distributions of bright area in correctly detected and missed positives](assets/09_analyze_slide_error_patterns/bright_area_distributions.png)
 
 Stage 10 checked the other eight slides from hospital 1 using the same brightness definition. The table gives **missed positives / actual positives** for all confidence levels. An empty bin has no rate.
 
@@ -84,17 +117,15 @@ Stage 10 checked the other eight slides from hospital 1 using the same brightnes
 
 Slide 17 also showed increasing error rates with bright area, although its brightest bin contained only seven patches. Slide 12 stayed near 33–35% across its populated bins. Slide 11 alone accounted for **691 of 1,054 misses** across the eight remaining slides, all in the lowest brightness bin. Bright area describes a slide-specific association. Nearby patches share tissue context, and these results come from one development hospital and one model run.
 
-<p align="center"><a href="assets/10_validate_brightness_error_patterns/remaining_slides.png"><img src="assets/10_validate_brightness_error_patterns/remaining_slides.png" width="85%" alt="False-negative rates with counts for the eight remaining slides" /></a></p>
+![False-negative rates with counts for the eight remaining slides](assets/10_validate_brightness_error_patterns/remaining_slides.png)
 
 <details><summary>View the same heatmap for reference slides 13 and 16</summary>
 
-<p align="center"><a href="assets/10_validate_brightness_error_patterns/reference_slides.png"><img src="assets/10_validate_brightness_error_patterns/reference_slides.png" width="85%" alt="Error counts and rates on the two reference slides" /></a></p>
+![Error counts and rates on the two reference slides](assets/10_validate_brightness_error_patterns/reference_slides.png)
 
 </details>
 
-## Fine-tuning and calibration
-
-### Stage 11 · Does opening the last residual block help?
+### 5. Does opening the last residual block help?
 
 Both models started from the stage 03 checkpoint and trained for one additional epoch on identical mini-batches. Adam updated the classifier at a learning rate of 0.001 in both arms. The second arm also updated `layer4` at 0.00001. Batch normalization running statistics stayed fixed. The table shows hospital 1 validation results for seed 42.
 
@@ -106,9 +137,9 @@ Both models started from the stage 03 checkpoint and trained for one additional 
 
 Opening the last block detected **1,026 additional positive patches** at the cost of **148 additional false positives** relative to head-only continuation. This yielded 878 more correct predictions on the same 34,904 patches.
 
-<p align="center"><a href="assets/11_compare_linear_probe_vs_layer4/20261130_092356_669873/validation_comparison.png"><img src="assets/11_compare_linear_probe_vs_layer4/20261130_092356_669873/validation_comparison.png" width="88%" alt="Seed 42 accuracy, sensitivity and false-positive rates for the three models" /></a></p>
+![Seed 42 accuracy, sensitivity and false-positive rates for the three models](assets/11_compare_linear_probe_vs_layer4/20261130_092356_669873/validation_comparison.png)
 
-### Stage 12 · Does the gain survive a change in batch order?
+### 6. Does the gain survive a change in batch order?
 
 Seeds 11 and 23 repeated the paired continuation experiment from the same starting weights. Each row gives the hospital 1 difference between `layer4_fc` and `fc_only`, in percentage points.
 
@@ -128,9 +159,9 @@ The counts below follow the same positive patch IDs in every run. A net correcti
 | Slide 16 · bright positives | 1,039 | +148 | +18 | +199 |
 | Slide 17 · bright positives | 37 | +1 | +3 | +7 |
 
-<p align="center"><a href="assets/12_check_layer4_reproducibility/ddca683511606d13/paired_seed_comparison.png"><img src="assets/12_check_layer4_reproducibility/ddca683511606d13/paired_seed_comparison.png" width="88%" alt="Paired effects across three seeds and net corrections in fixed slide subgroups" /></a></p>
+![Paired effects across three seeds and net corrections in fixed slide subgroups](assets/12_check_layer4_reproducibility/ddca683511606d13/paired_seed_comparison.png)
 
-### Stage 13 · Does source-fitted temperature scaling transfer?
+### 7. Does source-fitted temperature scaling transfer?
 
 For each fine-tuned model, a single positive temperature was fitted by minimizing negative log-likelihood (NLL) on `id_val`, using log-odds reconstructed from the saved class-1 probabilities. That temperature was then applied to hospital 1. Each pair of values below shows **before → after** on `val`.
 
@@ -142,15 +173,15 @@ For each fine-tuned model, a single positive temperature was fitted by minimizin
 
 All three calibration metrics improved for seeds 42 and 11 and worsened slightly for seed 23. **Zero predicted labels changed.** The drop from 545 to 465 for seed 42 means 80 existing errors moved below 99% confidence. After scaling, the 95–99% bin still averaged about 97.5% confidence against 88.7–88.9% accuracy in all three runs.
 
-<p align="center"><a href="assets/13_temperature_reliability.png"><img src="assets/13_temperature_reliability.png" width="88%" alt="Source and hospital 1 reliability curves before and after scaling for all three seeds" /></a></p>
+![Source and hospital 1 reliability curves before and after scaling for all three seeds](assets/13_temperature_reliability.png)
 
-## Patient-held-out calibration
+### 8. Calibration on held-out patients
 
 **Stage 14 asks whether labels from a new hospital help calibrate predictions for its other patients.** Hospital 1 has eight patients and ten slides. Each fold holds out one entire patient, including every slide from that patient. A fixed draw selects 512 distinct patches from the other seven patients. The first 128 form the smaller budget. The same patch IDs and evaluation folds are used for all three continuation seeds.
 
 Each model is evaluated four ways on the same held-out patches: raw probabilities, the saved source temperature from stage 13, and two temperatures fitted by minimizing NLL on the target calibration samples. Accuracy stays identical across all four methods for every patient and seed. The question is how much probability the model assigns to the correct label.
 
-### Results by calibration budget
+#### Results by calibration budget
 
 Each patient receives equal weight within a seed, then the three seeds receive equal weight. Stage 13 instead pooled all hospital 1 patches. Patient patch counts range from 1,275 to 10,404, so these two summaries answer different questions.
 
@@ -179,7 +210,18 @@ The 128-label budget is a useful starting point for this hospital. Each fold use
 
 [Per-seed summary](results/14_calibration_summary.csv) · [Per-patient metrics and fitted temperatures](results/14_patient_metrics.csv) · [Ranked calibration patch IDs by fold](results/14_calibration_samples.csv)
 
-## Research stages
+## Methodology
+
+| Comparison | Unit and interpretation |
+|:--|:--|
+| Baseline and fine-tuning | Patch-level metrics on fixed validation splits. Paired comparisons follow the same patch IDs. |
+| Slide brightness | Fraction of pixels with all three RGB channels at least 220/255. False-negative rates use actual positive patches as the denominator. |
+| Temperature scaling | A positive temperature rescales the log-odds. NLL scores the probability assigned to the true class. Lower is better. |
+| Target calibration | Hold out one patient per fold. Average metrics equally across patients, then across seeds. The 128-patch sample is nested in the 512-patch draw. |
+
+Hospital 1 informed error analysis, model development and target calibration. Its eight patients recur across three continuations of a single initial checkpoint. The reported seed spread describes sensitivity to continuation training order. Hospital 2 remains reserved, so the study through stage 14 establishes performance on the development hospital only.
+
+## Analysis workflow
 
 | Stage | Script in `baseline/` | Output |
 |---|---|---|
@@ -198,7 +240,7 @@ The 128-label budget is a useful starting point for this hospital. Each fold use
 | 13 | [`13_calibrate_layer4_temperature.py`](baseline/13_calibrate_layer4_temperature.py) | Temperature metrics, seven-bin reliability tables and before/after curves |
 | 14 | [`14_compare_source_target_calibration.py`](baseline/14_compare_source_target_calibration.py) | Patient-held-out metrics, ranked patch IDs, per-seed summary and NLL figure |
 
-## Reproduction
+## Run locally
 
 Extract the labeled archive to `baseline/data/camelyon17_v1.0/` so that `metadata.csv` and `patches/` sit side by side. Install matching PyTorch and torchvision builds for your device and the dependencies in `baseline/requirements.txt`. The analysis scripts also use pandas, NumPy, Pillow and Matplotlib. The first training run downloads the ImageNet weights if they are absent from the local cache.
 
@@ -217,6 +259,13 @@ python baseline/14_compare_source_target_calibration.py
 
 The three stage 14 CSVs are written directly to `results/` and the figure to `assets/14_patient_nll.png`. In the sample manifest, ranks 1–128 reconstruct the smaller calibration set and ranks 1–512 reconstruct the larger one for each held-out patient.
 
-## Evaluation scope
+## Repository structure
 
-Hospital 1 informed error analysis, model development and target calibration. Its eight patients recur across three continuations of a single initial checkpoint. The reported seed spread describes sensitivity to continuation training order. Hospital 2 remains reserved, so the study through stage 14 establishes performance on the development hospital only.
+| Path | Contents |
+|:--|:--|
+| `baseline/` | Numbered Python scripts and shared settings |
+| `baseline/data/` | Toy predictions and the extracted Camelyon17 dataset |
+| `models/` | Saved model checkpoints |
+| `results/` | Prediction exports, calibration tables and training runs |
+| `assets/` | Reliability diagrams, tissue-patch panels, slide maps and patient comparisons |
+| `reports/` | Worked example for the opening confidence experiment |
