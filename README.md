@@ -8,7 +8,7 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-ResNet--18-EE4C2C?logo=pytorch&logoColor=white)
 [![Dataset](https://img.shields.io/badge/Dataset-Camelyon17-F7C948)](#dataset)
 ![Validation patches](https://img.shields.io/badge/Validation_patches-68%2C464-25665B)
-![Stages](https://img.shields.io/badge/Analysis-17_stages-25665B)
+![Stages](https://img.shields.io/badge/Analysis-20_stages-25665B)
 
 [Overview](#overview) · [Dataset](#dataset) · [Key findings](#key-findings) · [Results](#results) · [Methodology](#methodology) · [Run locally](#run-locally)
 
@@ -54,6 +54,7 @@ Each observation is a 96 × 96 RGB tissue patch. The positive class indicates tu
 | Patients with lower NLL at 512 patches than with source calibration | The same 5 of 8 in every seed |
 | Hospital 2 · mean patient NLL, source → target | 0.2555 → 0.2501 |
 | Hospital 2 · patients with lower NLL after target calibration | The same 2 of 7 in every seed |
+| Post-hoc stability at hospital 2 · fits reaching the temperature bound, plain → regularized | 13 of 3,240 → 0 of 3,240 |
 
 ![Baseline reliability curves and patch counts on source and target validation](assets/06_analyze_calibration/validation_calibration.png)
 
@@ -266,6 +267,39 @@ The target temperatures ranged from 1.89 to 2.19. They softened confidence enoug
 
 [Final summary](results/17_final_summary.csv) · [Patient metrics and temperatures](results/17_patient_metrics.csv) · [Calibration and evaluation patch IDs](results/17_patient_split.csv.gz)
 
+### 12. Post-hoc stability analysis
+
+Stage 17 reports the final evaluation under the protocol selected at hospital 1. Stages 18–20 revisit the same hospitals to understand why a temperature fitted on 128 labels sometimes transfers poorly.
+
+**Stage 18 · Sensitivity to the calibration pair.** Each of the 36 possible pairs of hospital 2 patients supplied 64 patches per patient. The other seven patients formed the evaluation set. Across 30 draws and three seeds, 21 pairs lowered mean patient NLL relative to source calibration. The original pair (`044`, `051`) improved in 26 of 30 draws. A few pairs produced large losses. In 13 of 3,240 fits, the model classified all 128 calibration patches correctly. Every one of those fits reached the minimum allowed temperature (about 0.00674), assigning extremely low probability to the true class on errors made elsewhere.
+
+**Stage 19 · Stabilizing the fit at hospital 1.** A penalty on the squared difference between the target and source log-temperatures limits how far a small sample can move the temperature. With each evaluation patient excluded from penalty selection, all eight folds selected `λ = 0.01`. Compared with plain target calibration, mean patient NLL moved from **0.29435 to 0.29338**. The larger effect was on the worst observed NLL increase relative to source, which fell from **0.25771 to 0.18747**.
+
+**Stage 20 · Replaying hospital 2 with the fixed penalty.** Both fits used the exact stage 18 calibration patch IDs. Each fit was scored on the same seven held-out patients, with equal weight per patient. Lower NLL is better.
+
+| Calibration sample | Fits | Source NLL | Plain target NLL | Regularized target NLL |
+|:--|--:|--:|--:|--:|
+| All samples | 3,240 | **0.26171** | 0.41335 | 0.26364 |
+| Zero calibration errors | 13 | **0.31678** | 36.10944 | 0.52756 |
+| At least one calibration error | 3,227 | **0.26149** | 0.26955 | 0.26258 |
+
+The penalty eliminated all 13 temperature-bound hits. Those fits accounted for about **95% of the total NLL reduction** from plain to regularized calibration. The worst observed patient-level increase above source NLL fell from **88.19 to 0.91**. On the exact stage 17 draw, regularization lowered NLL from **0.25015 to 0.24736**. Across all pairs, the source temperature still gave the lowest mean NLL.
+
+![Hospital 2 patient-level NLL differences between regularized and plain target calibration across all pairs and on the original stage 17 draw](assets/20_regularized_temperature.png)
+
+*Both panels use plain target calibration as their reference. Negative values favor regularization. The panels use different vertical scales.*
+
+<details>
+<summary>View the patient-pair heatmap and hospital 1 penalty comparison</summary>
+
+![Hospital 2 heatmap of target minus source NLL for each calibration pair and evaluation patient](assets/18_patient_pair_heatmap.png)
+
+![Hospital 1 patient-level differences and upper-tail losses before and after regularization](assets/19_temperature_stability.png)
+
+</details>
+
+[Pair sensitivity](results/18_pair_summary.csv) · [Hospital 1 stability](results/19_stability_summary.csv) · [Hospital 2 stability](results/20_stability_summary.csv) · [Original pair replay](results/20_original_pair.csv)
+
 ## Methodology
 
 | Comparison | Unit and interpretation |
@@ -298,6 +332,9 @@ Hospital 1 informed error analysis, model development and target calibration. It
 | 15 | [`15_repeat_target_calibration.py`](baseline/15_repeat_target_calibration.py) | Paired budget comparisons across 30 draws, patient metrics and sample IDs |
 | 16 | [`16_compare_patient_sampling.py`](baseline/16_compare_patient_sampling.py) | Uniform vs patient-balanced sampling and the hospital 2 protocol |
 | 17 | [`17_evaluate_final_hospital.py`](baseline/17_evaluate_final_hospital.py) | Final patient split, patient-level metrics, summary and figure |
+| 18 | [`18_analyze_calibration_patient_pairs.py`](baseline/18_analyze_calibration_patient_pairs.py) | Patient-pair sensitivity, cached logits, sampled patch IDs and heatmap |
+| 19 | [`19_stabilize_few_shot_temperature.py`](baseline/19_stabilize_few_shot_temperature.py) | Held-out penalty selection, stability summary and patient comparison |
+| 20 | [`20_evaluate_regularized_temperature.py`](baseline/20_evaluate_regularized_temperature.py) | Paired replay, zero-error fit analysis and original stage 17 comparison |
 
 ## Run locally
 
@@ -324,6 +361,14 @@ Stages 15–16 run on CPU with the same prediction CSVs and metadata as stage 14
 python baseline/15_repeat_target_calibration.py
 python baseline/16_compare_patient_sampling.py
 python baseline/17_evaluate_final_hospital.py
+```
+
+Stage 18 uses the stage 17 split and metrics to verify the cached hospital 2 logits. On the first run it exports those logits using the stage 17 models. Stage 19 reads the hospital 1 validation predictions. Stage 20 runs on CPU using the stage 18 cache, sample IDs and metrics together with the stage 17 outputs and the penalty selected at hospital 1.
+
+```bash
+python baseline/18_analyze_calibration_patient_pairs.py
+python baseline/19_stabilize_few_shot_temperature.py
+python baseline/20_evaluate_regularized_temperature.py
 ```
 
 ## Repository structure
